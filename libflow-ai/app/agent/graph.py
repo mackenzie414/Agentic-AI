@@ -9,6 +9,7 @@ from app.agent.guardrails import evaluate_booking_guardrail, evaluate_borrow_gua
 from app.agent.llm import get_llm_client, get_model_name
 from app.agent.retriever import PolicyRetriever
 from app.agent.schemas import (
+    RoomDetailInput,
     BookRoomInput,
     BorrowBookInput,
     CheckRoomInput,
@@ -27,6 +28,16 @@ from app.services import library_service
 _retriever = PolicyRetriever()
 
 TOOL_DEFINITIONS: list[dict[str, Any]] = [
+    {
+        "type": "function",
+        "function": {
+            "name": "get_room_detail",
+            "description": (
+                "Tampilkan nama, lantai, kapasitas, dan "
+                "fasilitas satu ruang rapat berdasarkan kode ruang."),
+            "parameters": RoomDetailInput.model_json_schema(),
+        },
+    },    
     {
         "type": "function",
         "function": {
@@ -220,6 +231,12 @@ def _dispatch_tool(
             args = RenewLoanInput.model_validate(parsed_json)
             result = _run_with_retry(lambda: library_service.renew_loan(args.loan_id), tracer, name)
 
+        elif name == "get_room_detail":
+            args = RoomDetailInput.model_validate(parsed_json)
+            room = next((r for r in library_service.list_rooms()
+                         if r["room_id"] == args.room_id.upper()), None)
+            result = room or {"error": f"Ruang {args.room_id} tidak ditemukan."}            
+
         elif name == "check_room_availability":
             args = CheckRoomInput.model_validate(parsed_json)
             result = _run_with_retry(
@@ -268,7 +285,7 @@ def _dispatch_tool(
                     "alternative_slots": avail["alternative_slots"],
                 }
             else:
-                need_hitl, reason = evaluate_booking_guardrail(member, args.start_hour, args.end_hour)
+                need_hitl, reason = evaluate_booking_guardrail(member, args.start_hour, args.end_hour, args.booking_date)
                 if need_hitl:
                     approval_created = library_service.create_pending_approval(
                         thread_id=state["thread_id"],
@@ -390,6 +407,7 @@ def run_library_agent(
             "5. Jika sebuah tool mengembalikan `WAITING_APPROVAL`, jelaskan dengan sopan bahwa permintaan sudah masuk antrian persetujuan Pustakawan beserta `approval_id` dan alasannya.\n"
             "6. Jika terjadi error `SERVICE_UNAVAILABLE`, jangan crash—jelaskan gangguan sistem sementara dengan jujur dan arahkan ke petugas meja informasi.\n"
             "7. Jawab singkat, jelas, terstruktur dalam Bahasa Indonesia (gunakan tabel/list Markdown bila perlu). Sertakan kode transaksi/booking dan tautan PDF jika berhasil diterbitkan.\n\n"
+            "Jika berhasil diterbitkan.\n\n"
             f"Ringkasan Kebijakan Terkait:\n{ctx}"
         )
         prior_msgs = [
